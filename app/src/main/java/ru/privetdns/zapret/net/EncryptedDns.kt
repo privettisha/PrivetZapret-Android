@@ -33,9 +33,7 @@ class EncryptedDns(
     @Volatile private var closed = false
     private fun lookup(host: String): List<InetAddress> = when {
         host.equals(profile.primary.host, true) && profile.bootstrap.isNotEmpty() -> profile.bootstrap
-        // Public bootstrap addresses belong to these well-known anycast resolvers only.
-        host == "cloudflare-dns.com" -> listOf(InetAddress.getByName("1.1.1.1"), InetAddress.getByName("1.0.0.1"))
-        host == "dns.google" -> listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("8.8.4.4"))
+        bootstrapFor(host) != null -> bootstrapFor(host)!!
         else -> Dns.SYSTEM.lookup(host)
     }
     private val http = baseHttp.newBuilder().proxy(Proxy.NO_PROXY).socketFactory(object : SocketFactory() {
@@ -135,6 +133,24 @@ class EncryptedDns(
     fun onNetworkChanged() {
         fallbackUntil.set(0)
         http.connectionPool.evictAll()
+    }
+    companion object {
+        /** Known bootstrap addresses for the private PrivetDNS resolvers. Both nodes
+         *  serve DoT (853) and DoH (443); they are tried in order without using the
+         *  phone's own resolver, which the local network may filter. */
+        private val PRIVETDNS_BOOTSTRAP: List<InetAddress> = listOf(
+            InetAddress.getByName("31.76.244.138"),
+            InetAddress.getByName("31.76.30.138"),
+        )
+        /** Returns pinned bootstrap IPs for well-known anycast resolvers and for the
+         *  PrivetDNS private DoH/DoT hosts, or null when the system resolver is safe. */
+        fun bootstrapFor(host: String): List<InetAddress>? = when {
+            host.equals("dns.privetdns.ru", true) -> PRIVETDNS_BOOTSTRAP
+            host.equals("dot.privetdns.ru", true) || host.endsWith(".dot.privetdns.ru") -> PRIVETDNS_BOOTSTRAP
+            host == "cloudflare-dns.com" -> listOf(InetAddress.getByName("1.1.1.1"), InetAddress.getByName("1.0.0.1"))
+            host == "dns.google" -> listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("8.8.4.4"))
+            else -> null
+        }
     }
     override fun close() {
         closed = true

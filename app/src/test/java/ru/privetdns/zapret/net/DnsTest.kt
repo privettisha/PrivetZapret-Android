@@ -152,4 +152,17 @@ class DnsTest {
         }
         executor.shutdownNow()
     }
+    @Test fun privetdnsHostsResolveFromPinnedBootstrapWithoutSystemResolver() {
+        assertEquals(listOf("31.76.244.138", "31.76.30.138"),
+            EncryptedDns.bootstrapFor("dns.privetdns.ru")!!.map { it.hostAddress })
+        // Any DoT device hostname lives under *.dot.privetdns.ru and must resolve
+        // from the pinned list, not from a possibly filtered system resolver.
+        assertEquals(listOf("31.76.244.138", "31.76.30.138"),
+            EncryptedDns.bootstrapFor("abcdefghijklmnopqrstuvwxyz234567.dot.privetdns.ru")!!.map { it.hostAddress })
+        assertEquals(listOf("31.76.244.138", "31.76.30.138"),
+            EncryptedDns.bootstrapFor("dot.privetdns.ru")!!.map { it.hostAddress })
+        assertNull(EncryptedDns.bootstrapFor("example.com"))
+        assertNotNull(EncryptedDns.bootstrapFor("cloudflare-dns.com"))
+        assertNotNull(EncryptedDns.bootstrapFor("dns.google"))
+    }
 }

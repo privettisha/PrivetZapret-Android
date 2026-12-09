@@ -83,9 +83,18 @@ class TunnelService : VpnService() {
     private fun startEngine() {
         val config = Settings.load(this)
         val profile = config.profile()
-        nativePort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        val args = mutableListOf("byedpi", "--ip", "127.0.0.1", "--port", nativePort.toString(), "--max-conn", "256", "--no-domain")
-        if (!config.dnsOnly) {
+        nativeUsed = true
+        val dnsProxy: Proxy
+        if (config.dnsOnly) {
+            // Режим «Только DNS» не зависит от экспериментального ByeDPI. DoH/DoT идёт
+            // напрямую по HTTPS/TLS, а не через локальный SOCKS/DPI-движок. Это надёжнее:
+            // одна ошибка ByeDPI больше не обрывает DNS клиенту.
+            nativePort = 0
+            OutboundSocket.byeDpiPort = 0
+            dnsProxy = Proxy.NO_PROXY
+        } else {
+            nativePort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val args = mutableListOf("byedpi", "--ip", "127.0.0.1", "--port", nativePort.toString(), "--max-conn", "256", "--no-domain")
             // ByeDPI otherwise sends decoys for every UDP packet. Only the first QUIC
             // datagram needs them; subsequent media packets pass unchanged.
             args.addAll(listOf("--proto", "udp", "--pf", "443", "--round", "1"))
@@ -102,29 +111,29 @@ class TunnelService : VpnService() {
                 "tls" -> args.addAll(listOf("--tlsrec", "1+s", "--split", "1+s"))
                 else -> args.addAll(listOf("--disorder", "1", "--auto=torst", "--timeout", "3", "--tlsrec", "1+s", "--split", "1+s"))
             }
-        }
-        nativeUsed = true
-        Thread({
-            NativeBridge.startProxy(args.toTypedArray())
-            if (!stopping.get()) stopEngine("Сетевой модуль остановился. Подключитесь заново.")
-        }, "byedpi").start()
-        var ready = false
-        repeat(100) {
-            if (stopping.get()) return
-            if (!ready) {
-                ready = runCatching {
-                    Socket().use { s ->
-                        s.connect(InetSocketAddress("127.0.0.1", nativePort), 100); s.soTimeout = 200
-                        s.getOutputStream().write(byteArrayOf(5, 1, 0))
-                        s.getInputStream().read() == 5 && s.getInputStream().read() == 0
-                    }
-                }.getOrDefault(false)
-                if (!ready) Thread.sleep(30)
+            Thread({
+                NativeBridge.startProxy(args.toTypedArray())
+                if (!stopping.get()) stopEngine("Сетевой модуль остановился. Подключитесь заново.")
+            }, "byedpi").start()
+            var ready = false
+            repeat(100) {
+                if (stopping.get()) return
+                if (!ready) {
+                    ready = runCatching {
+                        Socket().use { s ->
+                            s.connect(InetSocketAddress("127.0.0.1", nativePort), 100); s.soTimeout = 200
+                            s.getOutputStream().write(byteArrayOf(5, 1, 0))
+                            s.getInputStream().read() == 5 && s.getInputStream().read() == 0
+                        }
+                    }.getOrDefault(false)
+                    if (!ready) Thread.sleep(30)
+                }
             }
+            check(ready && !stopping.get())
+            OutboundSocket.byeDpiPort = nativePort
+            dnsProxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", nativePort))
         }
-        check(ready && !stopping.get())
-        OutboundSocket.byeDpiPort = nativePort
-        val resolver = EncryptedDns(profile, Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", nativePort)), { s ->
+        val resolver = EncryptedDns(profile, dnsProxy, { s ->
             if (dnsStatus != s) { dnsStatus = s; publish() }
         })
         dns = resolver
